@@ -92,7 +92,9 @@ func remember[T any](ctx context.Context, s *Schedule, key string, fetch func() 
 	}
 
 	metrics.IncCacheMiss()
+	start := time.Now()
 	value, err = fetch()
+	metrics.ObserveFetch(start, err)
 	if err != nil {
 		var zero T
 		return zero, err

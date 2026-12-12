@@ -1,47 +1,85 @@
 package metrics
 
 import (
-	"fmt"
 	"net/http"
-	"sync/atomic"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Counters are process-wide, following the same "initialise once, call via
-// package functions" rule as the logger.
+const (
+	OutcomeOK    = "ok"
+	OutcomeError = "error"
+
+	// ResultHit and ResultMiss label schedule_cache_requests_total.
+	ResultHit  = "hit"
+	ResultMiss = "miss"
+)
+
+// Collectors are process-wide on the default registry, following the same
+// "initialise once, call via package functions" rule as the logger.
 var (
-	requestsTotal atomic.Int64
-	deniedTotal   atomic.Int64
-	cacheHits     atomic.Int64
-	cacheMisses   atomic.Int64
-	errorsTotal   atomic.Int64
+	requestsTotal = promauto.NewCounter(prometheus.CounterOpts{Name: "knubaschedulebot_requests_total"})
+	deniedTotal   = promauto.NewCounter(prometheus.CounterOpts{Name: "knubaschedulebot_denied_total"})
+	errorsTotal   = promauto.NewCounter(prometheus.CounterOpts{Name: "knubaschedulebot_errors_total"})
+
+	updatesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "bot_updates_total",
+	}, []string{"handler", "outcome"})
+	updateDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "bot_update_duration_seconds",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"handler"})
+
+	cacheRequests = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "schedule_cache_requests_total",
+	}, []string{"result"})
+	fetchTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "schedule_fetch_total",
+	}, []string{"outcome"})
+	fetchDuration = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "schedule_fetch_duration_seconds",
+		Buckets: prometheus.DefBuckets,
+	})
 )
 
 // IncRequest records an update handled for an allowed user.
-func IncRequest() { requestsTotal.Add(1) }
+func IncRequest() { requestsTotal.Inc() }
 
 // IncDenied records an update from a user who is not on the allow list.
-func IncDenied() { deniedTotal.Add(1) }
+func IncDenied() { deniedTotal.Inc() }
 
 // IncCacheHit records a schedule site response served from Redis.
-func IncCacheHit() { cacheHits.Add(1) }
+func IncCacheHit() { cacheRequests.WithLabelValues(ResultHit).Inc() }
 
 // IncCacheMiss records a request that had to go to the schedule site.
-func IncCacheMiss() { cacheMisses.Add(1) }
+func IncCacheMiss() { cacheRequests.WithLabelValues(ResultMiss).Inc() }
 
 // IncErrors records an error-level event. Called by the logging hook, not
 // directly.
-func IncErrors() { errorsTotal.Add(1) }
+func IncErrors() { errorsTotal.Inc() }
 
-// Handler renders the counters in Prometheus text exposition format. Hand-rolled
-// because a handful of atomics does not justify the client library's weight.
-func Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("content-type", "text/plain; version=0.0.4")
+// ObserveUpdate records one handled Telegram update.
+func ObserveUpdate(handler string, start time.Time, failed bool) {
+	updatesTotal.WithLabelValues(handler, outcome(failed)).Inc()
+	updateDuration.WithLabelValues(handler).Observe(time.Since(start).Seconds())
+}
 
-		fmt.Fprintf(w, "# TYPE knubaschedulebot_requests_total counter\nknubaschedulebot_requests_total %d\n", requestsTotal.Load())
-		fmt.Fprintf(w, "# TYPE knubaschedulebot_denied_total counter\nknubaschedulebot_denied_total %d\n", deniedTotal.Load())
-		fmt.Fprintf(w, "# TYPE knubaschedulebot_cache_hits_total counter\nknubaschedulebot_cache_hits_total %d\n", cacheHits.Load())
-		fmt.Fprintf(w, "# TYPE knubaschedulebot_cache_misses_total counter\nknubaschedulebot_cache_misses_total %d\n", cacheMisses.Load())
-		fmt.Fprintf(w, "# TYPE knubaschedulebot_errors_total counter\nknubaschedulebot_errors_total %d\n", errorsTotal.Load())
-	})
+// ObserveFetch records one call to the schedule site.
+func ObserveFetch(start time.Time, err error) {
+	fetchTotal.WithLabelValues(outcome(err != nil)).Inc()
+	fetchDuration.Observe(time.Since(start).Seconds())
+}
+
+// Handler renders every registered collector in Prometheus text format.
+func Handler() http.Handler { return promhttp.Handler() }
+
+func outcome(failed bool) string {
+	if failed {
+		return OutcomeError
+	}
+
+	return OutcomeOK
 }

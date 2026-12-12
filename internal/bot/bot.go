@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	// The production image is bare Alpine with no zoneinfo, so the binary
@@ -28,6 +29,9 @@ const (
 	// matter where the server runs.
 	timezone = "Europe/Kyiv"
 )
+
+// failedKey marks an update whose handler hit an error it reported to the user.
+const failedKey = "failed"
 
 // allowedUpdates are the update kinds the bot handles. Telegram sends nothing
 // else, and a kind missing here would arrive as silence rather than an error.
@@ -127,6 +131,7 @@ func New(settings Settings, source schedule, users userStore, access accessStore
 func (b *Bot) Run(ctx context.Context) error {
 	b.ctx = ctx
 
+	b.bot.Use(observe)
 	// Access is checked before anything else, for every kind of update.
 	b.bot.Use(b.requireAccess)
 
@@ -189,6 +194,31 @@ func (b *Bot) Run(ctx context.Context) error {
 	log.Info().Msg("telegram bot stopped")
 
 	return nil
+}
+
+// observe records every handled update, labelled by its kind. Handlers answer
+// their own failures through fail and return nil, so a failure is read from
+// the flag fail sets as well as from the returned error.
+func observe(next tele.HandlerFunc) tele.HandlerFunc {
+	return func(c tele.Context) error {
+		start := time.Now()
+		err := next(c)
+		metrics.ObserveUpdate(updateKind(c), start, err != nil || c.Get(failedKey) != nil)
+
+		return err
+	}
+}
+
+// updateKind is a fixed set of names so the handler label stays low-cardinality.
+func updateKind(c tele.Context) string {
+	switch {
+	case c.Callback() != nil:
+		return "callback"
+	case strings.HasPrefix(c.Text(), "/"):
+		return "command"
+	default:
+		return "text"
+	}
 }
 
 // requireAccess lets an update through only when its sender is an admin or on
@@ -277,6 +307,8 @@ func (b *Bot) fail(c tele.Context, cause error) error {
 		// The user asked for something that does not exist. Worth a trace,
 		// not an alert.
 		event = log.Info()
+	} else {
+		c.Set(failedKey, true)
 	}
 	event.Err(cause).Int64("user_id", c.Sender().ID).Msg("request failed")
 
