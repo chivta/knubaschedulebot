@@ -1,0 +1,33 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: knubaschedulebot
+  namespace: knubaschedulebot
+  labels:
+    app: knubaschedulebot
+spec:
+  groups:
+    - name: knubaschedulebot
+      rules:
+        - alert: KnubaschedulebotHandlerErrorsHigh
+          expr: |
+            sum(rate(bot_updates_total{namespace="knubaschedulebot", outcome="error"}[15m]))
+              / sum(rate(bot_updates_total{namespace="knubaschedulebot"}[15m])) > 0.2
+            and sum(increase(bot_updates_total{namespace="knubaschedulebot"}[15m])) >= 5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "knubaschedulebot: багато помилок в обробниках"
+            description: "Понад 20% апдейтів knubaschedulebot завершуються помилкою за останні 15 хвилин."
+        - alert: KnubaschedulebotScheduleFetchFailing
+          expr: |
+            sum(rate(schedule_fetch_total{namespace="knubaschedulebot", outcome="error"}[30m]))
+              / sum(rate(schedule_fetch_total{namespace="knubaschedulebot"}[30m])) > 0.5
+            and sum(increase(schedule_fetch_total{namespace="knubaschedulebot"}[30m])) >= 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "knubaschedulebot: сайт розкладу не відповідає"
+            description: "Понад 50% запитів knubaschedulebot до сайту розкладу завершуються помилкою за останні 30 хвилин, користувачі не отримують розклад."
